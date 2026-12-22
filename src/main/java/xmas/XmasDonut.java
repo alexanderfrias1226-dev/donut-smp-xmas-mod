@@ -18,6 +18,13 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.Screen;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
 
 public class XmasDonut implements ClientModInitializer {
     // Matches "[rank] Name: message". Private messages don't match.
@@ -42,12 +49,6 @@ public class XmasDonut implements ClientModInitializer {
                 (g, delta) -> { if (hud) Hud.draw(g, tracker, event, snow); });
 
         ClientCommandRegistrationCallback.EVENT.register((d, access) -> d.register(literal("xmas")
-            .then(literal("giveaway").then(argument("seconds", IntegerArgumentType.integer(10, 3600))
-                .then(argument("prize", StringArgumentType.greedyString()).executes(c -> {
-                    start(new Event(false, StringArgumentType.getString(c, "prize"),
-                            IntegerArgumentType.getInteger(c, "seconds"), 0));
-                    return 1;
-                }))))
             .then(literal("auction").then(argument("seconds", IntegerArgumentType.integer(10, 3600))
                 .then(argument("startbid", StringArgumentType.word())
                 .then(argument("item", StringArgumentType.greedyString()).executes(c -> {
@@ -91,12 +92,188 @@ public class XmasDonut implements ClientModInitializer {
     }
 
     /** Shows a local message. Nothing is sent unless YOU click and press Enter. */
-    private void offer(String text, String toSend) {
+    void offer(String text, String toSend) {
         var player = Minecraft.getInstance().player;
         if (player == null) return;
         var line = Component.literal("[Xmas] " + text).withStyle(ChatFormatting.GREEN);
         if (toSend != null) line.append(Component.literal(" [CLICK TO ANNOUNCE]").withStyle(s ->
                 s.withColor(ChatFormatting.RED).withBold(true).withClickEvent(new ClickEvent.SuggestCommand(toSend))));
         player.sendSystemMessage(line);
+    }
+}
+
+final class Menu extends Screen {
+    private final XmasDonut mod;
+    private EditBox prize, seconds, startBid;
+    private String error = "";
+
+    Menu(XmasDonut mod) {
+        super(Component.literal("Christmas Donut Menu"));
+        this.mod = mod;
+    }
+
+    @Override
+    protected void init() {
+        int x = width / 2 - 102, y = height / 2 - 92;
+        prize = box(x, y + 24, 204, "Prize or item", "");
+        seconds = box(x, y + 58, 98, "Seconds", "60");
+        startBid = box(x + 106, y + 58, 98, "Start bid", "100k");
+        button("Free Prize Wheel", x, y + 84, () -> minecraft.gui.setScreen(new Wheel(mod)));
+        button("Auction", x + 104, y + 84, () -> run("auction"));
+        button("Guess Number", x, y + 108, () -> run("number"));
+        button("Word Scramble", x + 104, y + 108, () -> run("scramble"));
+        button("Quick Math", x, y + 132, () -> run("math"));
+        button("Trivia", x + 104, y + 132, () -> run("trivia"));
+        button("End Now", x, y + 156, () -> {
+            if (mod.event != null && !mod.event.over) { onClose(); mod.finish(); }
+        });
+        button("Reset Tracker", x + 104, y + 156, () -> mod.tracker.reset());
+        button("Panel On/Off", x, y + 180, () -> mod.hud = !mod.hud);
+        button("Snow On/Off", x + 104, y + 180, () -> mod.snow = !mod.snow);
+    }
+
+    private EditBox box(int x, int y, int w, String label, String value) {
+        EditBox b = new EditBox(font, x, y, w, 18, Component.literal(label));
+        b.setMaxLength(60);
+        b.setValue(value);
+        return addRenderableWidget(b);
+    }
+
+    private void button(String label, int x, int y, Runnable action) {
+        addRenderableWidget(Button.builder(Component.literal(label), b -> action.run()).bounds(x, y, 100, 20).build());
+    }
+
+    private void run(String type) {
+        boolean auction = type.equals("auction");
+        int time;
+        try { time = Integer.parseInt(seconds.getValue().trim()); }
+        catch (NumberFormatException e) { time = 0; }
+        double bid = auction ? Money.parse(startBid.getValue().trim()) : 0;
+        if (prize.getValue().isBlank()) error = "Type a prize first";
+        else if (time < 10 || time > 3600) error = "Seconds must be 10 to 3600";
+        else if (bid < 0) error = "Start bid should look like 500k";
+        else {
+            Event next = new Event(auction, prize.getValue().trim(), time, bid);
+            if (!auction) next.game(type);
+            onClose();
+            mod.start(next);
+        }
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+        int x = width / 2 - 110, y = height / 2 - 112;
+        panel(g, x, y, 220, 236);
+        g.centeredText(font, title, width / 2, y + 7, 0xFFFFD54A);
+        g.text(font, "Prize", x + 8, y + 33, 0xFFFFFFFF);
+        g.text(font, "Seconds          Start bid (auction)", x + 8, y + 67, 0xFFFFFFFF);
+        g.centeredText(font, error, width / 2, y + 224, 0xFFFF8A8A);
+        super.extractRenderState(g, mouseX, mouseY, delta);
+    }
+
+    /** Candy cane border, red title bar and falling snow. */
+    static void panel(GuiGraphicsExtractor g, int x, int y, int w, int h) {
+        for (int i = -4; i < w + 4; i += 6) {
+            int c = Math.floorMod(i / 6, 2) == 0 ? 0xFFD62839 : 0xFFFFFFFF;
+            g.fill(x + i, y - 4, x + Math.min(i + 6, w + 4), y, c);
+            g.fill(x + i, y + h, x + Math.min(i + 6, w + 4), y + h + 4, c);
+        }
+        for (int j = 0; j < h; j += 6) {
+            int c = (j / 6) % 2 == 0 ? 0xFFD62839 : 0xFFFFFFFF;
+            g.fill(x - 4, y + j, x, y + Math.min(j + 6, h), c);
+            g.fill(x + w, y + j, x + w + 4, y + Math.min(j + 6, h), c);
+        }
+        g.fill(x, y, x + w, y + h, 0xF20B2E1C);
+        g.fill(x, y, x + w, y + 20, 0xFF9E1B28);
+        g.fill(x, y + 20, x + w, y + 22, 0xFFFFD54A);
+        long time = System.currentTimeMillis();
+        for (int i = 0; i < 30; i++) {
+            int sx = x + (i * 53) % (w - 2);
+            int sy = y + 22 + (int) ((time / (50 + i % 5 * 18) + i * 31) % (h - 24));
+            g.fill(sx, sy, sx + 2, sy + 2, 0x66FFFFFF);
+        }
+    }
+}
+
+/** Free prize wheel: you pick who gets the spin. */
+final class Wheel extends Screen {
+    private static final int[] COLORS = {0xFFD62839, 0xFF1F8A4C, 0xFFE0A100, 0xFF2D6FB7, 0xFF8E44AD, 0xFFE8E8E8};
+    private final XmasDonut mod;
+    private EditBox prizes, player;
+    private List<String> list = new ArrayList<>(List.of("Diamonds", "Cake", "Elytra", "Golden Apple"));
+    private long startedAt;
+    private int win;
+    private boolean spinning;
+    private String message = "Separate prizes with commas";
+
+    Wheel(XmasDonut mod) {
+        super(Component.literal("Christmas Prize Wheel"));
+        this.mod = mod;
+    }
+
+    @Override
+    protected void init() {
+        int x = width / 2 - 102, y = height / 2 - 112;
+        prizes = box(x, y + 28, "Prizes", String.join(", ", list));
+        player = box(x, y + 52, "Player name", "");
+        player.setHint(Component.literal("Player name"));
+        addRenderableWidget(Button.builder(Component.literal("Spin!"), b -> spin()).bounds(x, y + 212, 100, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Back"), b -> minecraft.gui.setScreen(new Menu(mod)))
+                .bounds(x + 104, y + 212, 100, 20).build());
+    }
+
+    private EditBox box(int x, int y, String label, String value) {
+        EditBox b = new EditBox(font, x, y, 204, 18, Component.literal(label));
+        b.setMaxLength(200);
+        b.setValue(value);
+        return addRenderableWidget(b);
+    }
+
+    private void spin() {
+        if (spinning) return;
+        List<String> next = new ArrayList<>();
+        for (String s : prizes.getValue().split(",")) if (!s.isBlank()) next.add(s.trim());
+        if (next.size() < 2 || next.size() > 12) { message = "Use 2 to 12 prizes"; return; }
+        if (player.getValue().isBlank()) { message = "Type a player name"; return; }
+        list = next;
+        win = new SecureRandom().nextInt(list.size());
+        startedAt = System.currentTimeMillis();
+        spinning = true;
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+        int x = width / 2 - 110, y = height / 2 - 112, cx = width / 2, cy = y + 134, r = 54;
+        Menu.panel(g, x, y, 220, 236);
+        g.centeredText(font, title, cx, y + 7, 0xFFFFD54A);
+
+        double full = Math.PI * 2, slice = full / list.size();
+        double progress = startedAt == 0 ? 0 : Math.min(1, (System.currentTimeMillis() - startedAt) / 4000.0);
+        double end = full * 6 - (win + 0.5) * slice;
+        double turn = end * (1 - Math.pow(1 - progress, 3));
+        for (int dx = -r; dx < r; dx += 2) {
+            for (int dy = -r; dy < r; dy += 2) {
+                if (dx * dx + dy * dy > r * r) continue;
+                double a = Math.atan2(dx + 1, -(dy + 1)) - turn;
+                int i = (int) (((a % full) + full) % full / slice) % list.size();
+                int color = COLORS[i % COLORS.length];
+                if (i == list.size() - 1 && i % COLORS.length == 0) color = COLORS[1];
+                g.fill(cx + dx, cy + dy, cx + dx + 2, cy + dy + 2, color);
+            }
+        }
+        g.fill(cx - 5, cy - r - 8, cx + 5, cy - r - 2, 0xFFFFD54A);
+        g.fill(cx - 2, cy - r - 2, cx + 2, cy - r + 6, 0xFFFFD54A);
+        g.fill(cx - 6, cy - 6, cx + 6, cy + 6, 0xFFFFFFFF);
+
+        double top = ((-turn % full) + full) % full;
+        String under = list.get((int) (top / slice) % list.size());
+        if (spinning && progress >= 1) {
+            spinning = false;
+            message = player.getValue().trim() + " wins " + list.get(win) + "!";
+            String text = "[Xmas Wheel] " + message;
+            mod.offer(text, text);
+        }
+        g.centeredText(font, spinning ? under : message, cx, y + 196, 0xFFFFFFFF);
+        super.extractRenderState(g, mouseX, mouseY, delta);
     }
 }
