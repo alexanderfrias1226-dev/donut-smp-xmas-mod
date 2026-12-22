@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "xmasdonut",
+  "version": "1.2.0",
+  "name": "Christmas Donut Helper",
+  "description": "Festive giveaway, auction and money tracker helper for DonutSMP",
+  "environment": "client",
+  "entrypoints": { "client": ["xmas.XmasDonut"] },
+  "depends": { "minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.19.5", "fabric-api": "*" }
+}
